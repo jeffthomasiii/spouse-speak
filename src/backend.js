@@ -1,56 +1,60 @@
-const LOCAL_KEY="spouse-speak-pairings";
-let client=null, channel=null;
-
+// The studio and demo never initialize this optional hosted connection.
+let clientPromise;
 async function config(){
-  try{return (await import("../config.js")).CONFIG}catch{return {supabaseUrl:"",supabaseKey:""}}
+ try {
+   const {CONFIG}=await import("../config.js");
+   return CONFIG;
+ } catch {return null}
 }
-function localDb(){return JSON.parse(localStorage.getItem(LOCAL_KEY)||"{}")}
-function localPut(d){localStorage.setItem(LOCAL_KEY,JSON.stringify(d))}
-function invite(){return Array.from({length:6},()=>Math.floor(Math.random()*10)).join("")}
-async function supabase(){
-  if(client)return client;
-  const c=await config(); if(!c.supabaseUrl||!c.supabaseKey)return null;
-  const {createClient}=await import("https://esm.sh/@supabase/supabase-js@2");
-  client=createClient(c.supabaseUrl,c.supabaseKey); return client;
+export function validateConfig(c){
+ if(!c?.supabaseUrl||!c?.supabaseKey)return null;
+ const url=new URL(c.supabaseUrl);
+ if(url.protocol!=="https:"||!(/^[a-z0-9-]+\.supabase\.co$/.test(url.hostname))||url.pathname!=="/"||url.search||url.hash||url.username||url.password)throw Error("Use your HTTPS Supabase project URL.");
+ const key=c.supabaseKey.trim();
+ if(!key.startsWith("sb_publishable_")){
+   try{const payload=JSON.parse(atob(key.split(".")[1].replace(/-/g,"+").replace(/_/g,"/")));if(payload.role!=="anon")throw Error()}catch{throw Error("Only a browser-safe publishable or legacy anon key is allowed. Never use a secret or service-role key.")}
+ }
+ return {url:url.origin,key};
 }
-export const backend={
-  async mode(){return (await supabase())?"realtime":"local-demo"},
-  async signIn(email){
-    const s=await supabase();if(!s)return {local:true};
-    const redirectTo=location.origin+location.pathname;
-    const {data,error}=await s.auth.signInWithOtp({email,options:{emailRedirectTo:redirectTo}});
-    if(error)throw error;return data;
+async function client(){
+ if(!clientPromise) clientPromise=(async()=>{
+   const c=validateConfig(await config());if(!c)return null;
+   const {createClient}=await import("https://esm.sh/@supabase/supabase-js@2.49.4");
+   return createClient(c.url,c.key,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
+ })().catch(e=>{clientPromise=null;throw e});
+ return clientPromise;
+}
+const unwrap=({data,error})=>{if(error)throw Error(error.message);return data};
+const profileArgs=p=>({p_name:p.name,p_style:p.style,p_traits:p.traits,p_intensity:p.intensity});
+export function makeBackend(getClient=client){
+ const required=async()=>{const s=await getClient();if(!s)throw Error("Connected messaging is not configured.");return s};
+ const rpc=async(name,args={})=>unwrap(await (await required()).rpc(name,args));
+ return {
+  async mode(){return await getClient()?"realtime":"unconfigured"},
+  async session(){return unwrap(await (await required()).auth.getSession()).session},
+  async signIn(email,password){const s=await required();return unwrap(await s.auth.signInWithPassword({email,password}))},
+  async magicLink(email){const s=await required();return unwrap(await s.auth.signInWithOtp({email,options:{shouldCreateUser:false,emailRedirectTo:location.origin+location.pathname}}))},
+  async signOut(){return unwrap(await (await required()).auth.signOut({scope:"local"}))},
+  async onAuthChange(callback){const s=await required();const {data}=s.auth.onAuthStateChange((event,session)=>setTimeout(()=>callback(event,session),0));return ()=>data.subscription.unsubscribe()},
+  pair:()=>rpc("spouse_pair_v6"),
+  createPair:p=>rpc("spouse_create_v6",profileArgs(p)),
+  joinPair:(code,p)=>rpc("spouse_join_v6",{p_code:code,...profileArgs(p)}),
+  renewInvite:()=>rpc("spouse_invite_v6"),
+  cancelInvite:()=>rpc("spouse_cancel_v6"),
+  updateProfile:p=>rpc("spouse_profile_v6",profileArgs(p)),
+  async messages(coupleId){
+   return unwrap(await (await required()).from("messages").select("id,couple_id,sender_id,original_text,translated_text,created_at").eq("couple_id",coupleId).order("created_at",{ascending:false}).order("id",{ascending:false}).limit(100)).reverse();
   },
-  async session(){const s=await supabase();if(!s)return null;return (await s.auth.getSession()).data.session},
-  async signOut(){const s=await supabase();if(s)await s.auth.signOut()},
-  async onAuthChange(callback){const s=await supabase();if(!s)return()=>{};const {data}=s.auth.onAuthStateChange((event,session)=>callback(event,session));return()=>data.subscription.unsubscribe()},
-  async user(){const s=await supabase();if(!s)return null;return (await s.auth.getUser()).data.user},
-  async createPair(owner){
-    const s=await supabase();
-    if(!s){const d=localDb();let code=invite();while(d[code])code=invite();d[code]={id:crypto.randomUUID(),invite:code,status:"waiting",members:[owner],messages:[]};localPut(d);return d[code]}
-    const code=invite();const {data,error}=await s.rpc("create_couple",{invite_code:code,display_name:owner.name,communication_style:owner.style});if(error)throw error;return {id:data.couple_id,invite:code,status:"waiting"};
-  },
-  async joinPair(code,member){
-    const s=await supabase();
-    if(!s){const d=localDb(),p=d[code];if(!p)throw Error("That pairing code was not found.");p.members.push(member);p.status="paired";localPut(d);return p}
-    const {data,error}=await s.rpc("join_couple",{invite_code:code,display_name:member.name,communication_style:member.style});if(error)throw error;return {id:data.couple_id,invite:code,status:"paired"};
-  },
-  async messages(coupleId){const s=await supabase();if(!s)return[];const {data,error}=await s.from("messages").select("*").eq("couple_id",coupleId).order("created_at");if(error)throw error;return data},
-  async send(coupleId,message){
-    const s=await supabase();if(!s)return message;
-    const u=await this.user();const row={id:message.id,couple_id:coupleId,sender_id:u.id,original_text:message.original,translated_text:message.translated,created_at:new Date(message.at).toISOString()};
-    const {error}=await s.from("messages").insert(row);if(error)throw error;return row;
-  },
-  async subscribe(coupleId,onMessage){
-    const s=await supabase();if(!s)return()=>{};
-    if(channel)await s.removeChannel(channel);
-    channel=s.channel("couple-"+coupleId).on("postgres_changes",{event:"INSERT",schema:"public",table:"messages",filter:"couple_id=eq."+coupleId},p=>onMessage(p.new)).subscribe();
-    return()=>s.removeChannel(channel);
-  },
-  async translate(text,style,humor){
-    const c=await config();if(!c.translateEndpoint)return null;
-    const s=await supabase();const token=s?(await s.auth.getSession()).data.session?.access_token:null;
-    const res=await fetch(c.translateEndpoint,{method:"POST",headers:{"content-type":"application/json",...(token?{authorization:"Bearer "+token}:{})},body:JSON.stringify({text,style,humor})});
-    if(!res.ok)throw Error("Translation service unavailable.");return (await res.json()).translation;
+  send:(pairId,m)=>rpc("spouse_send_v6",{p_id:m.id,p_couple:pairId,p_original:m.original,p_translated:m.translated,p_version:m.version}),
+  async subscribe(pairId,onChange,onStatus){
+   const s=await required();
+   const channel=s.channel("spouse-"+pairId+"-"+crypto.randomUUID())
+     .on("postgres_changes",{event:"INSERT",schema:"public",table:"messages",filter:"couple_id=eq."+pairId},onChange)
+     .on("postgres_changes",{event:"*",schema:"public",table:"couple_members",filter:"couple_id=eq."+pairId},onChange)
+     .on("postgres_changes",{event:"UPDATE",schema:"public",table:"couples",filter:"id=eq."+pairId},onChange)
+     .subscribe(onStatus);
+   return ()=>s.removeChannel(channel);
   }
-};
+ };
+}
+export const backend=makeBackend();

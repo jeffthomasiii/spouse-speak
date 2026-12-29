@@ -1,7 +1,4 @@
-// Copy this file to config.js when connecting the free realtime backend.
-// These browser credentials identify the Supabase project; database access is enforced by RLS.
-// Never put a service_role key here.
-export const CONFIG={
-  supabaseUrl:"",
-  supabaseKey:""
-};
+// Copy to config.js in the repository root after creating a Supabase project.
+// Use the Project URL and browser-safe publishable key (or legacy anon key).
+// NEVER place a secret key, service-role key, database password, or test user passwords here.
+export const CONFIG={supabaseUrl:"",supabaseKey:""};
