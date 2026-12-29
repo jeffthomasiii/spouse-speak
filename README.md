@@ -81,3 +81,16 @@ When Supabase configuration is present, Spouse Speak switches from Demo mode to 
 6. Deploy `config.js` with the static site. The publishable key is designed for public clients; the database is protected by the RLS policies in `supabase/schema.sql`.
 
 The two spouses should use different email accounts. After both are authenticated, one creates the pairing code and the other joins it.
+
+
+## Phase 5 — version 0.5.0: Translation Studio
+
+The new Home / Translate / Chat / Profiles / More shell follows the approved illustrated mockups. Studio works without signing in and requires no paid AI or third-party translation API. Ten rule-based styles, four parody levels, seven custom traits, editable recipient profiles, demo chat and copy/share are available offline after the first successful load. The native share sheet depends on browser support; clipboard is the fallback. Original chat messages can always be revealed.
+
+The local rule engine is deliberately conservative: it can compress the built-in tea example and remove some filler from arbitrary text, but will otherwise preserve message content and add labeled comic commentary rather than invent intent or commitments. It cannot understand arbitrary nuance like a language model. Review every result before sharing.
+
+The optional connected preview is separate from the local demo. Phase 6 will validate hosted account/pair membership, authorization, recipient preference sync, and actual two-device delivery. No hosted backend is configured by default. Do not use the connected preview for sensitive data until those checks are complete. Legacy preferences are migrated; prior paired messages remain in legacy storage rather than being copied into the demo.
+
+For local testing, run `python3 -m http.server 8000` at the repo root, then open localhost:8000. Run `node --test tests/*.test.mjs` for dependency-free checks (Node 22+). After deployment, open More and verify Version 0.5.0. Test first-launch terms, guided tour, light/dark, both sample buttons, more styles, custom traits, copy/share, local Chat, original reveal, and offline restart after a successful online load. Browser installation and hosted pairing must be checked on actual devices.
+
+Phase 5 uses a new app-specific cache and versioned entry modules. Existing installed clients should update at the next service worker activation; if still on an older version, close all Spouse Speak tabs and relaunch when online. No uninstall or data reset should be necessary.
